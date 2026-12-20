@@ -86,8 +86,10 @@ internal class SessionManager(
         val call = queue.removeFirstOrNull() ?: return
         busy = true
         if (!vision) owner.useScreenCoordinates()
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         executor.execute(call.name, call.args) { ok, result ->
             if (closed) return@execute
+            Log.i("Joyride", "Tool ${call.name} ok=$ok in ${android.os.SystemClock.elapsedRealtime() - startedAt}ms")
             // Non-vision providers get the updated accessibility tree before the tool result triggers a response.
             if (!vision) {
                 owner.useScreenCoordinates()

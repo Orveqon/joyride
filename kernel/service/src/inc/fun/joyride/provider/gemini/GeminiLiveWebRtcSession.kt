@@ -4,6 +4,7 @@ import android.content.Intent
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import inc.`fun`.joyride.provider.ErrorCode
 import inc.`fun`.joyride.provider.NormalizedEvent
@@ -87,10 +88,13 @@ internal class GeminiLiveWebRtcSession(
     private var originalAudioMode: Int = AudioManager.MODE_NORMAL
     private var originalSpeakerphone: Boolean = false
     @Volatile private var channel: DataChannel? = null
+    @Volatile private var receiveChannel: DataChannel? = null
+    private val attachedChannels = java.util.Collections.synchronizedList(mutableListOf<DataChannel>())
     @Volatile private var closed = false
     @Volatile private var live = false
     private val activated = AtomicBoolean(false)
     private val failed = AtomicBoolean(false)
+    @Volatile private var lastForwardedAt = 0L
     private var eventSink: ((NormalizedEvent) -> Unit)? = null
     private var interactionId: String? = null
     private var voiceReply = true
@@ -116,24 +120,47 @@ internal class GeminiLiveWebRtcSession(
                 else -> Unit
             }
         }
+
+        override fun onDataChannel(channel: DataChannel) {
+            // The SDK may open its own "events" channel over DCEP instead of using the client-created one.
+            val label = runCatching { channel.label() }.getOrNull()
+            if (closed || (label != null && label.isNotEmpty() && label != "events")) {
+                runCatching { channel.dispose() }
+                return
+            }
+            attachChannel(channel)
+        }
     }
 
-    private val listener = object : DataChannel.Observer {
-        override fun onBufferedAmountChange(previous: Long) {}
-        override fun onStateChange() {
-            val dc = channel ?: return
-            when (dc.state()) {
-                DataChannel.State.OPEN -> activateOnce()
-                DataChannel.State.CLOSED -> if (!closed) fail(ErrorCode.NETWORK, "Connection closed")
-                else -> Unit
+    private fun attachChannel(dc: DataChannel) {
+        synchronized(attachedChannels) { if (attachedChannels.contains(dc)) return; attachedChannels.add(dc) }
+        if (channel == null || channel?.state() != DataChannel.State.OPEN) channel = dc
+        dc.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(previous: Long) {}
+            override fun onStateChange() {
+                when (dc.state()) {
+                    DataChannel.State.OPEN -> {
+                        if (channel == null || channel?.state() != DataChannel.State.OPEN) channel = dc
+                        activateOnce()
+                    }
+                    DataChannel.State.CLOSED -> {
+                        val anyOpen = synchronized(attachedChannels) { attachedChannels.any { it.state() == DataChannel.State.OPEN } }
+                        if (!closed && !anyOpen) fail(ErrorCode.NETWORK, "Connection closed")
+                    }
+                    else -> Unit
+                }
             }
-        }
-        override fun onMessage(buffer: DataChannel.Buffer) {
-            if (closed) return
-            if (buffer.binary || buffer.data.remaining() > 262_144) return fail(ErrorCode.PROTOCOL, "Invalid message")
-            val text = Charsets.UTF_8.decode(buffer.data).toString()
-            main.post { if (!closed) handleServerEvent(text) }
-        }
+            override fun onMessage(buffer: DataChannel.Buffer) {
+                if (closed) return
+                val size = buffer.data.remaining()
+                if (size <= 0 || size > 262_144) return fail(ErrorCode.PROTOCOL, "Invalid message")
+                receiveChannel = dc
+                channel = dc
+                // Some transports deliver JSON events as binary frames; decode them the same way.
+                val text = Charsets.UTF_8.decode(buffer.data).toString()
+                main.post { if (!closed) handleServerEvent(text) }
+            }
+        })
     }
 
     override fun connect(
@@ -170,8 +197,8 @@ internal class GeminiLiveWebRtcSession(
                 Log.w("Joyride", "$stage failed: ${e.javaClass.simpleName}")
                 fail(ErrorCode.NETWORK, "Could not reach Gemini")
             } catch (e: Exception) {
-                Log.w("Joyride", "$stage failed: ${e.javaClass.simpleName}")
-                fail(ErrorCode.PROTOCOL, "$stage failed")
+                Log.w("Joyride", "$stage failed: ${e.javaClass.simpleName}${e.message?.let { " ($it)" } ?: ""}")
+                fail(ErrorCode.PROTOCOL, e.message?.takeIf { it.isNotBlank() } ?: "$stage failed")
             }
         }
     }
@@ -180,13 +207,17 @@ internal class GeminiLiveWebRtcSession(
         initialize(owner)
         val eglBase = EglBase.create().also { egl = it }
         val context = eglBase.eglBaseContext
-        val encoder = if (vision) {
-            SkydiveVideo(context, { owner.generation }, { epoch, stamp, w, h ->
-                if (live && !closed) main.post {
-                    if (!closed && live) owner.frame(epoch, stamp, w, h)
+        val encoderFactory: VideoEncoderFactory? = if (vision) {
+            val h264 = SkydiveVideo(context, { owner.generation }, { _, _, _, _ -> },
+                { fail(ErrorCode.PROTOCOL, "Video encoding failed") }, injectStime = false)
+            if (h264.supportedCodecs.isNotEmpty()) {
+                h264
+            } else {
+                // Emulators and rare devices without a hardware H.264 encoder use WebRTC's software/default encoder.
+                Log.w("Joyride", "No hardware H.264 encoder; using default WebRTC encoder")
+                DefaultVideoEncoderFactory(context, true, true).also {
+                    check(it.supportedCodecs.isNotEmpty()) { "No video encoder" }
                 }
-            }, { fail(ErrorCode.PROTOCOL, "Video encoding failed") }, injectStime = false).also {
-                check(it.supportedCodecs.isNotEmpty()) { "No H.264 encoder" }
             }
         } else null
         val module = JavaAudioDeviceModule.builder(owner.applicationContext).createAudioDeviceModule()
@@ -194,7 +225,7 @@ internal class GeminiLiveWebRtcSession(
         val builder = PeerConnectionFactory.builder()
             .setVideoDecoderFactory(HardwareVideoDecoderFactory(context))
             .setAudioDeviceModule(module)
-        if (encoder != null) builder.setVideoEncoderFactory(encoder)
+        if (encoderFactory != null) builder.setVideoEncoderFactory(encoderFactory)
         val f = builder.createPeerConnectionFactory()
         factory = f
         val peer = checkNotNull(f.createPeerConnection(RTCConfiguration(emptyList()).apply {
@@ -217,8 +248,8 @@ internal class GeminiLiveWebRtcSession(
         }
 
         // Standard (DCEP) DataChannel named "events": the Live Interactions API multiplexes all JSON here.
-        val dc = peer.createDataChannel("events", DataChannel.Init()).also { channel = it }
-        dc.registerObserver(listener)
+        val dc = peer.createDataChannel("events", DataChannel.Init())
+        attachChannel(dc)
 
         val offer = GeminiSdpDescription().also { peer.createOffer(it, MediaConstraints()) }.await()!!
         GeminiSdpDescription().also { peer.setLocalDescription(it, offer) }.await()
@@ -259,7 +290,15 @@ internal class GeminiLiveWebRtcSession(
             capturer.initialize(helper, owner, object : CapturerObserver by sink {
                 override fun onFrameCaptured(frame: VideoFrame) {
                     // Never forward frames while the focused window is disallowed, locked or a password field.
-                    if (live && !closed && owner.generation >= 0) sink.onFrameCaptured(frame)
+                    if (!live || closed) return
+                    val generation = owner.generation
+                    if (generation < 0) return
+                    // VirtualDisplay delivers every vsync; Gemini video input is capped at 1 FPS.
+                    val now = SystemClock.elapsedRealtime()
+                    if (lastForwardedAt != 0L && now - lastForwardedAt < 950L) return
+                    lastForwardedAt = now
+                    if (!owner.frame(generation, now, frame.buffer.width, frame.buffer.height)) return
+                    sink.onFrameCaptured(frame)
                 }
             })
             capture = capturer
@@ -306,8 +345,10 @@ internal class GeminiLiveWebRtcSession(
     }
 
     private fun send(body: JSONObject) {
-        val dc = channel ?: return
-        if (dc.state() != DataChannel.State.OPEN) return
+        val preferred = receiveChannel ?: channel
+        val dc = listOfNotNull(preferred).firstOrNull { it.state() == DataChannel.State.OPEN }
+            ?: synchronized(attachedChannels) { attachedChannels.firstOrNull { it.state() == DataChannel.State.OPEN } }
+            ?: return
         runCatching {
             val ok = dc.send(DataChannel.Buffer(ByteBuffer.wrap(body.toString().toByteArray(Charsets.UTF_8)), false))
             if (!ok) Log.w("Joyride", "DataChannel send failed")
@@ -316,7 +357,9 @@ internal class GeminiLiveWebRtcSession(
 
     private fun handleServerEvent(text: String) {
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return
-        when (json.optString("event_type")) {
+        val eventType = json.optString("event_type")
+        if (eventType in LIFECYCLE_EVENTS) Log.i("Joyride", "Gemini event $eventType")
+        when (eventType) {
             "function_call" -> {
                 val callId = json.optString("call_id")
                 val name = json.optString("name")
@@ -390,8 +433,8 @@ internal class GeminiLiveWebRtcSession(
         if (closed) return
         closed = true
         live = false
-        val dc = channel
-        if (dc != null && dc.state() == DataChannel.State.OPEN) {
+        val dc = listOfNotNull(receiveChannel ?: channel).firstOrNull { it.state() == DataChannel.State.OPEN }
+        if (dc != null) {
             runCatching {
                 dc.send(DataChannel.Buffer(ByteBuffer.wrap(
                     JSONObject().put("event_type", "interaction.complete").toString().toByteArray(Charsets.UTF_8)
@@ -405,9 +448,12 @@ internal class GeminiLiveWebRtcSession(
             runCatching { pc?.setAudioRecording(false) }
             runCatching { capture?.dispose() }
             capture = null
-            runCatching { dc?.unregisterObserver() }
-            runCatching { dc?.dispose() }
+            val attached = synchronized(attachedChannels) {
+                attachedChannels.toList().also { attachedChannels.clear() }
+            }
+            attached.forEach { runCatching { it.dispose() } }
             channel = null
+            receiveChannel = null
             runCatching { pc?.dispose() }
             pc = null
             runCatching { track?.dispose() }
@@ -440,6 +486,10 @@ internal class GeminiLiveWebRtcSession(
     companion object {
         // Live Interactions video input is at most 1 FPS (both native tracks and DataChannel JPEG).
         const val CAPTURE_FPS = 1
+        private val LIFECYCLE_EVENTS = setOf(
+            "interaction.connected", "interaction.completed", "interaction.cancelled",
+            "interaction.requires_reconnection", "error",
+        )
 
         private var initialized = false
         @Synchronized
