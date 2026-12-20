@@ -24,7 +24,7 @@ data class ProviderConfig(
     val apiKey: String = "",
     val voice: String = "Fola",
     val language: String = "ko-KR",
-    val thinkingLevel: String = "low",
+    val thinkingLevel: String = "minimal",
     val voiceReply: Boolean = true,
     val vision: Boolean = true,
 ) {
@@ -61,7 +61,7 @@ data class ProviderConfig(
             apiKey = json.optString("api_key", ""),
             voice = json.optString("voice", "Fola").ifBlank { "Fola" },
             language = json.optString("language", "ko-KR").ifBlank { "ko-KR" },
-            thinkingLevel = json.optString("thinking_level", "low").ifBlank { "low" },
+            thinkingLevel = json.optString("thinking_level", "minimal").ifBlank { "minimal" },
             voiceReply = json.optBoolean("voice_reply", true),
             vision = json.optBoolean("vision", true),
         )
@@ -89,6 +89,8 @@ interface RealtimeSession : AutoCloseable {
 
     fun sendToolResult(callId: String, name: String, isError: Boolean, result: JSONObject)
     fun sendTextContext(text: String) {}
+    /** A user-typed command turn; realtime sessions override when the wire form differs from context injection. */
+    fun sendUserText(text: String) { sendTextContext(text) }
     fun interrupt() {}
     fun resize(size: Pair<Int, Int>) {}
     override fun close()

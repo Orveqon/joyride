@@ -21,7 +21,7 @@ class ProviderConfigStore(context: Context) {
         private const val ENTRY = "config"
         private const val ALIAS = "joyride.provider"
         private const val IV_BYTES = 12
-        const val DEFAULT_THINKING_LEVEL = "low"
+        const val DEFAULT_THINKING_LEVEL = "minimal"
     }
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -36,7 +36,11 @@ class ProviderConfigStore(context: Context) {
             require(bytes.size > IV_BYTES)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOf(IV_BYTES)))
-            ProviderConfig.fromJson(JSONObject(String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES))))
+            val loaded = ProviderConfig.fromJson(JSONObject(String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES))))
+            // Early builds defaulted gemini-live-1 to "low"; minimal calls tools directly without long narration loops.
+            if (loaded.provider == "gemini" && loaded.model == ProviderConfig.DEFAULT_MODEL && loaded.thinkingLevel == "low") {
+                loaded.copy(thinkingLevel = "minimal")
+            } else loaded
         }.getOrNull()
     }
 

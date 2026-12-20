@@ -22,6 +22,9 @@
         </activity>
         <activity-alias android:name="${applicationId}.WidgetStart"
             android:targetActivity=".MainActivity" android:exported="false"/>
+        <activity android:name=".CommandActivity" android:exported="false" android:excludeFromRecents="true"
+            android:launchMode="singleTop" android:taskAffinity="inc.fun.joyride.command"
+            android:theme="@style/CommandSheet"/>
         <receiver android:name=".StartWidget" android:exported="false" android:label="@string/widget_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>

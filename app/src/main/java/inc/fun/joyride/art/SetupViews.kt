@@ -15,9 +15,12 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.text.LineBreaker
 import android.media.AudioManager
+import android.text.Editable
+import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextPaint
+import android.text.TextWatcher
 import android.text.TextUtils
 import android.text.method.LinkMovementMethod
 import android.text.style.CharacterStyle
@@ -28,6 +31,8 @@ import android.view.ViewOutlineProvider
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.animation.OvershootInterpolator
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import androidx.core.net.toUri
 import inc.`fun`.joyride.AccessGuide
@@ -440,13 +445,63 @@ private class AccessArt(context: Context) : View(context) {
     }
 }
 
-internal class HomeView(context: Context, start: () -> Unit, options: (View) -> Unit, discord: () -> Unit) :
-    FrameLayout(context) {
+internal class HomeView(
+    context: Context,
+    start: () -> Unit,
+    options: (View) -> Unit,
+    private val submit: (String) -> Unit,
+    discord: () -> Unit,
+) : FrameLayout(context) {
     private val art = context.illustration(SkyView.Scene.HOME)
     private val control = FrameLayout(context)
     private var access: SkydiveAccessView? = null
     private val footer = LinearLayout(context)
     private val status = context.label("").apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
+    private val commandInput = EditText(context).apply {
+        hint = "텍스트로 명령 (예: 설정 열어줘)"
+        inputType = InputType.TYPE_CLASS_TEXT
+        imeOptions = EditorInfo.IME_ACTION_SEND
+        setSingleLine(true)
+        textSize = 15f
+        setTextColor(ink)
+        setHintTextColor(muted)
+        background = null
+        includeFontPadding = false
+        contentDescription = "명령 입력"
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND) { submitCommand(); true } else false
+        }
+    }
+    private val sendButton = Button(context).apply {
+        text = "보내기"
+        contentDescription = "명령 보내기"
+        isAllCaps = false
+        textSize = 14f
+        setTextColor(0xff67b3ff.toInt())
+        typeface = Typeface.create(Typeface.DEFAULT, 600, false)
+        background = null
+        stateListAnimator = null
+        minWidth = context.dp(64)
+        minHeight = context.dp(48)
+        setPadding(context.dp(10), 0, context.dp(10), 0)
+        filterTouchesWhenObscured = true
+        setOnClickListener { submitCommand() }
+    }
+    private val commandRow = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = GradientDrawable().apply {
+            cornerRadius = context.dp(26).toFloat()
+            setColor(0xff1c1c1e.toInt())
+            setStroke(context.dp(1), 0xff3a3a3c.toInt())
+        }
+        setPadding(context.dp(18), 0, context.dp(4), 0)
+        minimumHeight = context.dp(52)
+        filterTouchesWhenObscured = true
+        addView(commandInput, LinearLayout.LayoutParams(0, context.dp(48), 1f))
+        addView(sendButton, LinearLayout.LayoutParams(WRAP_CONTENT, context.dp(48)))
+    }
     private val menu = ImageButton(context).apply {
         setImageResource(R.drawable.more)
         setBackgroundResource(R.drawable.more_background)
@@ -495,6 +550,10 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
         addView(control, LayoutParams(size, size, Gravity.CENTER))
         status.setPadding(context.dp(20), 0, context.dp(20), 0)
         addView(status, MATCH_PARENT, WRAP_CONTENT)
+        addView(commandRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            marginStart = context.dp(24)
+            marginEnd = context.dp(24)
+        })
         footer.apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -513,13 +572,40 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
             })
         }
         addView(footer, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+        commandInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                updateCommandEnabled(commandInput.isEnabled)
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        updateCommandEnabled(true)
     }
 
-    // Keep the button centered unless the footer or a multi-line error would overlap it.
+    private fun submitCommand() {
+        val text = commandInput.text.toString().trim()
+        if (text.isEmpty()) return
+        commandInput.setText("")
+        val imm = context.getSystemService(InputMethodManager::class.java)
+        imm?.hideSoftInputFromWindow(commandInput.windowToken, 0)
+        commandInput.clearFocus()
+        submit(text)
+    }
+
+    private fun updateCommandEnabled(enabled: Boolean) {
+        commandInput.isEnabled = enabled
+        val canSend = enabled && commandInput.text.toString().isNotBlank()
+        sendButton.isEnabled = canSend
+        sendButton.alpha = if (canSend) 1f else .35f
+        commandRow.alpha = if (enabled) 1f else .55f
+    }
+
+    // Keep the button centered unless the footer, command box or a multi-line error would overlap it.
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         super.onMeasure(widthSpec, heightSpec)
         val required = (access?.measuredHeight ?: control.measuredHeight) +
-            (if (access == null) status.measuredHeight else 0) + footer.measuredHeight + context.dp(96)
+            (if (access == null) status.measuredHeight else 0) +
+            commandRow.measuredHeight + footer.measuredHeight + context.dp(128)
         if (measuredHeight < required) super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(required, MeasureSpec.EXACTLY))
     }
 
@@ -532,14 +618,17 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
             it.offsetTopAndBottom(top - it.top)
             return
         }
-        val room = footer.top - status.measuredHeight - context.dp(32)
+        val commandTop = footer.top - context.dp(8) - commandRow.measuredHeight
+        val room = commandTop - status.measuredHeight - context.dp(24)
         control.offsetTopAndBottom(minOf(0, room - control.bottom))
-        status.offsetTopAndBottom(control.bottom + context.dp(16) - status.top)
+        status.offsetTopAndBottom(control.bottom + context.dp(12) - status.top)
+        commandRow.offsetTopAndBottom(commandTop - commandRow.top)
     }
 
     fun showAccount(signing: Boolean, finishing: Boolean, canResume: Boolean, error: String?, switch: () -> Unit) {
         control.visibility = GONE
         status.visibility = GONE
+        commandRow.visibility = GONE
         menu.visibility = if (signing) INVISIBLE else VISIBLE
         val panel = access ?: SkydiveAccessView(context, switch).also {
             access = it
@@ -554,6 +643,8 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
             access = null
             control.visibility = VISIBLE
         }
+        commandRow.visibility = VISIBLE
+        updateCommandEnabled(!pending)
         (art.getChildAt(0) as? SkyView)?.setLive(live)
         button.text = if (live) "Stop" else "Start"
         button.contentDescription = context.getString(if (live) R.string.stop_session else R.string.start_voice)

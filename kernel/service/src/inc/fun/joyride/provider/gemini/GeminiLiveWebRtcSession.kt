@@ -89,6 +89,8 @@ internal class GeminiLiveWebRtcSession(
     private var originalSpeakerphone: Boolean = false
     @Volatile private var channel: DataChannel? = null
     @Volatile private var receiveChannel: DataChannel? = null
+    @Volatile private var dataChannelReady = false
+    private val pendingSends = java.util.Collections.synchronizedList(mutableListOf<JSONObject>())
     private val attachedChannels = java.util.Collections.synchronizedList(mutableListOf<DataChannel>())
     @Volatile private var closed = false
     @Volatile private var live = false
@@ -341,10 +343,17 @@ internal class GeminiLiveWebRtcSession(
 
     override fun sendTextContext(text: String) {
         if (closed || text.isBlank()) return
-        send(JSONObject().put("event_type", "input").put("text", text.take(8000)))
+        send(JSONObject().put("event_type", "input")
+            .put("content", org.json.JSONArray().put(JSONObject()
+                .put("type", "text").put("text", text.take(8000)))))
     }
 
     private fun send(body: JSONObject) {
+        if (closed) return
+        if (!dataChannelReady) {
+            synchronized(pendingSends) { if (pendingSends.size < 64) pendingSends.addLast(body) }
+            return
+        }
         val preferred = receiveChannel ?: channel
         val dc = listOfNotNull(preferred).firstOrNull { it.state() == DataChannel.State.OPEN }
             ?: synchronized(attachedChannels) { attachedChannels.firstOrNull { it.state() == DataChannel.State.OPEN } }
@@ -355,10 +364,30 @@ internal class GeminiLiveWebRtcSession(
         }.onFailure { Log.w("Joyride", "DataChannel send failed: ${it.javaClass.simpleName}") }
     }
 
+    private fun flushPendingSends() {
+        val queued = synchronized(pendingSends) { pendingSends.toList().also { pendingSends.clear() } }
+        for (body in queued) send(body)
+    }
+
     private fun handleServerEvent(text: String) {
-        val json = runCatching { JSONObject(text) }.getOrNull() ?: return
+        val root = runCatching { JSONObject(text) }.getOrNull() ?: return
+        // Live Interactions may batch server events in {"events":[...]} frames.
+        val batch = root.optJSONArray("events")
+        if (batch != null) {
+            for (i in 0 until batch.length()) batch.optJSONObject(i)?.let(::handleServerEventObject)
+        } else {
+            handleServerEventObject(root)
+        }
+    }
+
+    private fun handleServerEventObject(json: JSONObject) {
         val eventType = json.optString("event_type")
         if (eventType in LIFECYCLE_EVENTS) Log.i("Joyride", "Gemini event $eventType")
+        if (eventType == "interaction.connected" && !dataChannelReady) {
+            dataChannelReady = true
+            flushPendingSends()
+            return
+        }
         when (eventType) {
             "function_call" -> {
                 val callId = json.optString("call_id")
@@ -369,6 +398,7 @@ internal class GeminiLiveWebRtcSession(
                     is String -> runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
                     else -> JSONObject()
                 }
+                Log.i("Joyride", "Gemini function_call $name")
                 emit(NormalizedEvent.ToolCall(callId, name, args))
             }
             "output.transcript.start" -> {
@@ -400,7 +430,8 @@ internal class GeminiLiveWebRtcSession(
                 "failed" -> fail(ErrorCode.PROTOCOL, "Gemini session failed")
                 "completed", "cancelled" -> emit(NormalizedEvent.Closed("Session ended"))
             }
-            "interaction.completed", "interaction.cancelled" -> emit(NormalizedEvent.Closed("Session ended"))
+            "interaction.completed", "interaction.cancelled", "interaction.canceled" ->
+                emit(NormalizedEvent.Closed("Session ended"))
             "interaction.requires_reconnection" -> emit(NormalizedEvent.Closed("Connection refresh required"))
             "error" -> {
                 val detail = json.optJSONObject("error") ?: json
@@ -454,6 +485,7 @@ internal class GeminiLiveWebRtcSession(
             attached.forEach { runCatching { it.dispose() } }
             channel = null
             receiveChannel = null
+            synchronized(pendingSends) { pendingSends.clear() }
             runCatching { pc?.dispose() }
             pc = null
             runCatching { track?.dispose() }
@@ -487,7 +519,7 @@ internal class GeminiLiveWebRtcSession(
         // Live Interactions video input is at most 1 FPS (both native tracks and DataChannel JPEG).
         const val CAPTURE_FPS = 1
         private val LIFECYCLE_EVENTS = setOf(
-            "interaction.connected", "interaction.completed", "interaction.cancelled",
+            "interaction.connected", "interaction.completed", "interaction.cancelled", "interaction.canceled",
             "interaction.requires_reconnection", "error",
         )
 

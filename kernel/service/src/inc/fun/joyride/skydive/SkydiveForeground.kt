@@ -23,6 +23,9 @@ class SkydiveForeground : android.app.Service() {
         private val current = MutableStateFlow<SkydiveForeground?>(null)
         val session = current.asStateFlow()
         val active get() = current.value
+        @Volatile private var pendingStartCommand: String? = null
+        fun queueStartCommand(text: String) { pendingStartCommand = text.trim().takeIf { it.isNotEmpty() } }
+        internal fun takeStartCommand(): String? = pendingStartCommand.also { pendingStartCommand = null }
     }
     private val main = Handler(Looper.getMainLooper())
     private val timing by lazy { JSONObject(assets.open("skydive/timing.json").bufferedReader()
@@ -36,6 +39,7 @@ class SkydiveForeground : android.app.Service() {
     private var controls: SkydiveOverlays? = null
     private var gesture: SkydiveGesture? = null
     private var sessionManager: SessionManager? = null
+    private var textOverlay: TextCommandOverlay? = null
     private var target: SkydiveWindows.Target? = null
     private var serial = 0L
     private var w = 0
@@ -46,6 +50,8 @@ class SkydiveForeground : android.app.Service() {
     private var inSecond = 0
     private var peak = 0
     @Volatile var generation = -1L
+        private set
+    @Volatile var framedGeneration = -1L
         private set
     private val locked = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = end("Screen locked")
@@ -93,6 +99,10 @@ class SkydiveForeground : android.app.Service() {
         if (active !== this) return
         main.removeCallbacks(deadline)
         controls?.connected(voice)
+        if (textOverlay == null) {
+            runCatching { textOverlay = TextCommandOverlay(ax) }
+                .onFailure { Log.w("Joyride", "Text overlay failed: ${it.javaClass.simpleName}") }
+        }
         MainActivity.update(getString(if (voice) R.string.listening else R.string.working))
         observe()
         Log.i("Joyride", "Connected in ${SystemClock.elapsedRealtime()-start} ms")
@@ -103,6 +113,7 @@ class SkydiveForeground : android.app.Service() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (::screen.isInitialized) observe()
+        textOverlay?.onConfigurationChanged()
     }
 
     fun observe() {
@@ -127,6 +138,7 @@ class SkydiveForeground : android.app.Service() {
 
     fun interruptInput() {
         generation = if (target == null) -1L else ++serial
+        framedGeneration = -1L
         gesture?.cancel()
         sessionManager?.interrupt()
     }
@@ -141,6 +153,7 @@ class SkydiveForeground : android.app.Service() {
         }
         w = width
         h = height
+        framedGeneration = epoch
         if (stamp - secondStart >= 1000) {
             secondStart = stamp
             inSecond = 0
@@ -191,6 +204,14 @@ class SkydiveForeground : android.app.Service() {
             w = screen.width()
             h = screen.height()
         }
+        if (generation >= 0 && w > 0 && h > 0) framedGeneration = generation
+    }
+
+    /** Queue a typed command; SessionManager waits for the target window/frame before sending. */
+    fun submitText(text: String): Boolean = sessionManager?.sendUserText(text) == true
+
+    fun onCommandSheetClosed() {
+        textOverlay?.showPill()
     }
     fun announce(text: String): Boolean = controls?.announce(text) == true
     fun drawInk(params: JSONObject, width: Int, height: Int): Boolean = controls?.draw(params, width, height) == true
@@ -206,6 +227,9 @@ class SkydiveForeground : android.app.Service() {
         unregisterReceiver(locked)
         sessionManager?.close()
         sessionManager = null
+        textOverlay?.close()
+        textOverlay = null
+        pendingStartCommand = null
         val pillShown = try {
             timedOut && reason != null && controls?.showEndPill(reason) == true
         } catch (e: RuntimeException) {

@@ -39,14 +39,14 @@ class ProviderTest {
     }
 
     @Test fun interactionBodyUsesEphemeralLiveInteractionsContract() {
-        val config = ProviderConfig(apiKey = "k", model = "gemini-live-1", thinkingLevel = "low")
+        val config = ProviderConfig(apiKey = "k", model = "gemini-live-1", thinkingLevel = "minimal")
         val body = GeminiInteractionsAuth.interactionBody(config, "prompt", Tools.declarations())
         assertEquals("gemini-live-1", body.getString("model"))
         assertFalse(body.getBoolean("store"))
         assertEquals("prompt", body.getString("system_instruction"))
         assertEquals(9, body.getJSONArray("tools").length())
         val generation = body.getJSONObject("generation_config")
-        assertEquals("low", generation.getString("thinking_level"))
+        assertEquals("minimal", generation.getString("thinking_level"))
         val speech = generation.getJSONArray("speech_config")
         assertEquals(1, speech.length())
         assertEquals("ko-KR", speech.getJSONObject(0).getString("language"))
@@ -63,7 +63,7 @@ class ProviderTest {
         val config = ProviderConfig.fromJson(json)
         assertEquals("Fola", config.voice)
         assertEquals("ko-KR", config.language)
-        assertEquals("low", config.thinkingLevel)
+        assertEquals("minimal", config.thinkingLevel)
         assertTrue(config.voiceReply)
     }
 }

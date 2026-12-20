@@ -159,7 +159,7 @@ internal class ConfigView(
             apiKey = apiKey,
             voice = existing?.voice ?: "Fola",
             language = existing?.language ?: "ko-KR",
-            thinkingLevel = existing?.thinkingLevel ?: ProviderConfigStore.DEFAULT_THINKING_LEVEL,
+            thinkingLevel = if (model == ProviderConfig.DUPLEX_MODEL) "low" else ProviderConfigStore.DEFAULT_THINKING_LEVEL,
             voiceReply = voiceCheck.isChecked,
             vision = visionCheck.isChecked,
         )

@@ -292,6 +292,16 @@ internal class GeminiBidiWsSession(
             JSONArray().put(JSONObject().put("id", callId).put("name", name).put("response", response)))))
     }
 
+    override fun sendUserText(text: String) {
+        if (closed || !ready || text.isBlank()) return
+        send(JSONObject()
+            .put("clientContent", JSONObject()
+                .put("turns", JSONArray().put(JSONObject()
+                    .put("role", "user")
+                    .put("parts", JSONArray().put(JSONObject().put("text", text.take(8000))))))
+                .put("turnComplete", true)))
+    }
+
     override fun sendTextContext(text: String) {
         if (closed || text.isBlank() || !ready) return
         send(JSONObject().put("realtimeInput", JSONObject().put("text", text.take(8000))))

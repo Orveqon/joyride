@@ -27,6 +27,19 @@ During a session, Joyride shares your screen and microphone audio with the selec
 the focused app through Android Accessibility. Return to Joyride and tap **Stop** to end sharing. Sessions end
 automatically after 10 minutes.
 
+### Text commands
+
+You can also drive a session with text instead of speech:
+
+- On the Home screen, type into the field under **Start** and press **보내기** (or the keyboard send action). If no
+  session is active it starts one and sends the text as the first command; if a session is active it sends into it.
+- While a session is active, tap the floating **텍스트 명령** pill at the bottom-right (draggable) to open a compact
+  command sheet anywhere. It returns to the app underneath after sending.
+
+Text turns use the provider's native text path (`input` on Gemini Live Interactions WebRTC, `clientContent` on
+`gemini-4-live`, `conversation.item.create` + `response.create` on Qwen/OpenRouter). For `gemini-live-1`, the default
+`thinking_level` is `minimal` so tool calls fire without long background narration loops.
+
 ## Architecture
 
 - `kernel/service/src/inc/fun/joyride/provider/` — provider-neutral types, capability model, 9 mobile tools and

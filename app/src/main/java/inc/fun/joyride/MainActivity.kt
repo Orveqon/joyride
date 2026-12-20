@@ -126,7 +126,7 @@ class MainActivity : ComponentActivity() {
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
             Page.HOME -> HomeView(this, {
                 if (live) SkydiveForeground.active?.end() else startVoice()
-            }, ::options) { browse(Uri.parse("https://github.com/BoBeenLee/joyride")) }
+            }, ::options, ::submitText) { browse(Uri.parse("https://github.com/BoBeenLee/joyride")) }
         }
         pages.addView(screen, MATCH_PARENT, MATCH_PARENT)
         if (intro != null) {
@@ -320,6 +320,26 @@ class MainActivity : ComponentActivity() {
         options.setOnDismissListener { popup = null }
         popup = options
         options.show()
+    }
+
+    private fun submitText(text: String) {
+        val command = text.trim()
+        if (command.isEmpty()) return
+        val active = SkydiveForeground.active
+        if (active != null) {
+            if (!active.submitText(command)) {
+                message = "세션이 종료되었습니다."
+                refresh()
+                return
+            }
+            message = "명령을 보냈습니다."
+            refresh()
+            moveTaskToBack(true)
+        } else {
+            if (!store.isConfigured) return show(Page.CONFIG)
+            SkydiveForeground.queueStartCommand(command)
+            startVoice()
+        }
     }
 
     private fun startVoice() {

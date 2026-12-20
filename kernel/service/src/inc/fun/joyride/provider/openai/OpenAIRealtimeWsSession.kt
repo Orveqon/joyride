@@ -306,6 +306,12 @@ internal class OpenAIRealtimeWsSession(
         send(JSONObject().put("type", "response.create"))
     }
 
+    override fun sendUserText(text: String) {
+        if (closed || !ready || text.isBlank()) return
+        sendTextContext(text)
+        send(JSONObject().put("type", "response.create"))
+    }
+
     override fun sendTextContext(text: String) {
         if (closed || !ready || text.isBlank()) return
         send(JSONObject()
