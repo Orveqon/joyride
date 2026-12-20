@@ -259,6 +259,19 @@ internal class ActionExecutor(
 /** Matches a spoken app name to a launcher label or package name (English/Korean, wrong package guesses). */
 internal object AppMatcher {
     private val cleanup = Regex("[^a-z0-9가-힣]")
+    private val aliases = mapOf(
+        "kakaotalk" to "com.kakao.talk",
+        "kakao talk" to "com.kakao.talk",
+        "카카오톡" to "com.kakao.talk",
+        "naver map" to "com.nhn.android.nmap",
+        "navermap" to "com.nhn.android.nmap",
+        "네이버지도" to "com.nhn.android.nmap",
+        "네이버 지도" to "com.nhn.android.nmap",
+        "youtube" to "com.google.android.youtube",
+        "유튜브" to "com.google.android.youtube",
+        "settings" to "com.android.settings",
+        "설정" to "com.android.settings",
+    )
 
     fun score(packageName: String, label: String, rawQuery: String): Int {
         val queries = buildList {
@@ -267,15 +280,18 @@ internal object AppMatcher {
         }.filter { it.isNotEmpty() }.distinct()
         val labelLower = label.lowercase()
         val pkgLower = packageName.lowercase()
+        val pkgNormalized = pkgLower.replace(cleanup, "")
         val leaf = pkgLower.substringAfterLast('.').replace(cleanup, "")
         var best = 0
         for (query in queries) {
+            if (aliases[query] == pkgLower) return 100
             val normalized = query.replace(cleanup, "")
             val score = when {
                 labelLower == query -> 100
                 labelLower.contains(query) -> 85
                 normalized.isNotEmpty() && leaf == normalized -> 75
-                normalized.isNotEmpty() && (leaf.contains(normalized) || pkgLower.contains(normalized)) -> 60
+                normalized.isNotEmpty() && pkgNormalized == normalized -> 72
+                normalized.isNotEmpty() && (leaf.contains(normalized) || pkgNormalized.contains(normalized)) -> 60
                 else -> 0
             }
             if (score > best) best = score
