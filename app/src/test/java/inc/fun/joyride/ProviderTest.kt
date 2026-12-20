@@ -6,10 +6,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProviderTest {
-    @Test fun nineToolsAreDeclaredAsGeminiFunctions() {
+    @Test fun allToolsAreDeclaredAsGeminiFunctions() {
         val declarations = Tools.declarations()
         assertEquals(Tools.NAMES, declarations.map { it.getString("name") })
-        assertEquals(9, declarations.size)
+        assertEquals(Tools.NAMES.size, declarations.size)
         for (declaration in declarations) {
             assertEquals("function", declaration.getString("type"))
             assertEquals("object", declaration.getJSONObject("parameters").getString("type"))
@@ -44,7 +44,7 @@ class ProviderTest {
         assertEquals("gemini-live-1", body.getString("model"))
         assertFalse(body.getBoolean("store"))
         assertEquals("prompt", body.getString("system_instruction"))
-        assertEquals(9, body.getJSONArray("tools").length())
+        assertEquals(Tools.NAMES.size, body.getJSONArray("tools").length())
         val generation = body.getJSONObject("generation_config")
         assertEquals("minimal", generation.getString("thinking_level"))
         val speech = generation.getJSONArray("speech_config")

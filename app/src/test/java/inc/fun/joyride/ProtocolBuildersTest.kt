@@ -18,7 +18,7 @@ class ProtocolBuildersTest {
         assertEquals("prompt", setup.getJSONObject("systemInstruction").getJSONArray("parts")
             .getJSONObject(0).getString("text"))
         val declarations = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
-        assertEquals(9, declarations.length())
+        assertEquals(Tools.NAMES.size, declarations.length())
         val tap = declarations.getJSONObject(0)
         assertEquals("tap", tap.getString("name"))
         val parameters = tap.getJSONObject("parameters")

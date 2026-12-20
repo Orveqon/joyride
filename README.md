@@ -42,7 +42,7 @@ Text turns use the provider's native text path (`input` on Gemini Live Interacti
 
 ## Architecture
 
-- `kernel/service/src/inc/fun/joyride/provider/` — provider-neutral types, capability model, 9 mobile tools and
+- `kernel/service/src/inc/fun/joyride/provider/` — provider-neutral types, capability model, 10 mobile tools and
   `ProviderConfigStore` (AndroidKeyStore AES-GCM).
 - `provider/gemini/GeminiInteractionsAuth.kt` — `POST /v1beta/interactions`, `auth_tokens`, and `:webrtc` SDP exchange.
 - `provider/gemini/GeminiLiveWebRtcSession.kt` — Gemini Live Interactions WebRTC (`gemini-live-1`,
@@ -53,8 +53,8 @@ Text turns use the provider's native text path (`input` on Gemini Live Interacti
   `input_image_buffer.append`) and OpenRouter Realtime alpha (flat OpenAI Realtime tools).
 - `provider/transport/PcmAudioIo.kt`, `JpegFrameCapturer.kt` — WebSocket-provider audio and 1 FPS JPEG screen capture.
 - `skydive/SessionManager.kt` + `ActionExecutor.kt` — provider selection, serialized tool calls (`tap`, `swipe`,
-  `type_text`, `press_key`, `open_app`, `draw_ink`, `clear_ink`, `announce`, `get_ui_tree`) and UI-tree context injection
-  when vision is turned off.
+  `type_text`, `press_key`, `open_app`, `list_apps`, `draw_ink`, `clear_ink`, `announce`, `get_ui_tree`) and UI-tree context
+  injection when vision is turned off.
 - `skydive/SkydiveForeground.kt` — foreground service, 10-minute timer, overlays, gesture/editor dispatch,
   generation (`input_window`) freshness checks and provider session lifecycle.
 - Removed: ChatGPT OAuth (`ChatLogin`, `ChatCredentials`, `SignInService`), QuickJS (`SkydiveCalls` and

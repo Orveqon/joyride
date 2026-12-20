@@ -22,6 +22,12 @@ internal class ActionExecutor(
     private fun fail(message: String, done: (Boolean, JSONObject) -> Unit) =
         done(false, JSONObject().put("error", message))
 
+    private fun fail(message: String, detail: JSONObject, done: (Boolean, JSONObject) -> Unit) {
+        val result = JSONObject(detail.toString())
+        result.put("error", message)
+        done(false, result)
+    }
+
     private fun succeed(result: JSONObject = JSONObject().put("ok", true), done: (Boolean, JSONObject) -> Unit) =
         done(true, result)
 
@@ -47,6 +53,7 @@ internal class ActionExecutor(
             Tools.CLEAR_INK -> clearInk(done)
             Tools.ANNOUNCE -> announce(args, done)
             Tools.GET_UI_TREE -> uiTree(args, done)
+            Tools.LIST_APPS -> listApps(args, done)
             else -> fail("unsupported_tool", done)
         }
     }
@@ -163,6 +170,39 @@ internal class ActionExecutor(
 
     private fun packageManager() = ax.packageManager
 
+    private data class LaunchApp(val score: Int, val label: String, val packageName: String)
+
+    private fun launchableApps(query: String): List<LaunchApp> {
+        val pm = packageManager()
+        val launchQuery = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val seen = mutableSetOf<String>()
+        val out = mutableListOf<LaunchApp>()
+        for (info in pm.queryIntentActivities(launchQuery, 0)) {
+            val pkg = info.activityInfo?.packageName ?: continue
+            if (!seen.add(pkg)) continue
+            val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(pkg)
+            val score = if (query.isEmpty()) 1 else AppMatcher.score(pkg, label, query)
+            if (score > 0) out.add(LaunchApp(score, label, pkg))
+        }
+        return out.sortedWith(compareByDescending<LaunchApp> { it.score }.thenBy { it.label.lowercase() })
+    }
+
+    private fun listApps(args: JSONObject, done: (Boolean, JSONObject) -> Unit) {
+        val query = args.optString("query").trim()
+        val limit = args.optInt("limit", 12).coerceIn(1, 30)
+        val matches = launchableApps(query)
+        val array = JSONArray()
+        for (app in matches.take(limit)) {
+            array.put(JSONObject().put("label", app.label).put("package_name", app.packageName))
+        }
+        val result = JSONObject().put("query", query).put("apps", array).put("total", matches.size)
+        if (matches.isEmpty() && query.isNotEmpty()) {
+            result.put("note", "No launchable app matches. Some built-in apps/widgets (e.g. Samsung Weather) have no launcher screen.")
+        }
+        Log.i("Joyride", "list_apps query=$query matches=${matches.size}")
+        succeed(result, done)
+    }
+
     private fun openApp(args: JSONObject, done: (Boolean, JSONObject) -> Unit) {
         val packageName = args.optString("package_name").trim()
         val appName = args.optString("app_name").trim()
@@ -172,34 +212,29 @@ internal class ActionExecutor(
         if (packageName.isNotEmpty() && pm.getLaunchIntentForPackage(packageName) != null) {
             resolved = packageName
         }
-        if (resolved == null) {
-            // If the model guessed a wrong package (e.g. com.android.calculator2 on Samsung), search by its name.
-            val query = appName.ifEmpty {
-                packageName.substringAfterLast('.').replace(Regex("[0-9_]+"), "")
-            }
-            if (query.isNotEmpty()) {
-                val launchQuery = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                var bestScore = 0
-                for (info in pm.queryIntentActivities(launchQuery, 0)) {
-                    val pkg = info.activityInfo?.packageName ?: continue
-                    val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(pkg)
-                    val score = AppMatcher.score(pkg, label, query)
-                    if (score > bestScore) {
-                        bestScore = score
-                        resolved = pkg
-                    }
-                }
-            }
+        val query = appName.ifEmpty {
+            packageName.substringAfterLast('.').replace(Regex("[0-9_]+"), "")
+        }
+        if (resolved == null && query.isNotEmpty()) {
+            resolved = launchableApps(query).firstOrNull()?.packageName
         }
         val pkg = resolved
         if (pkg == null) {
-            Log.i("Joyride", "open_app miss name=${appName.take(40)} pkg=${packageName.take(60)}")
-            return fail("app_not_found", done)
+            val candidates = JSONArray()
+            if (query.isNotEmpty()) {
+                for (app in launchableApps(query).take(5)) {
+                    candidates.put(JSONObject().put("label", app.label).put("package_name", app.packageName))
+                }
+            }
+            Log.i("Joyride", "open_app miss name=${appName.take(40)} pkg=${packageName.take(60)} candidates=${candidates.length()}")
+            val detail = JSONObject().put("query", query).put("candidates", candidates)
+                .put("note", "No launchable app matches. Some built-in apps/widgets (e.g. Samsung Weather) have no launcher screen.")
+            return fail("app_not_found", detail, done)
         }
         val launch = pm.getLaunchIntentForPackage(pkg)
         if (launch == null) {
             Log.i("Joyride", "open_app no launch intent $pkg")
-            return fail("app_not_found", done)
+            return fail("app_not_launchable", JSONObject().put("package_name", pkg), done)
         }
         val ok = runCatching {
             ax.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -259,19 +294,6 @@ internal class ActionExecutor(
 /** Matches a spoken app name to a launcher label or package name (English/Korean, wrong package guesses). */
 internal object AppMatcher {
     private val cleanup = Regex("[^a-z0-9가-힣]")
-    private val aliases = mapOf(
-        "kakaotalk" to "com.kakao.talk",
-        "kakao talk" to "com.kakao.talk",
-        "카카오톡" to "com.kakao.talk",
-        "naver map" to "com.nhn.android.nmap",
-        "navermap" to "com.nhn.android.nmap",
-        "네이버지도" to "com.nhn.android.nmap",
-        "네이버 지도" to "com.nhn.android.nmap",
-        "youtube" to "com.google.android.youtube",
-        "유튜브" to "com.google.android.youtube",
-        "settings" to "com.android.settings",
-        "설정" to "com.android.settings",
-    )
 
     fun score(packageName: String, label: String, rawQuery: String): Int {
         val queries = buildList {
@@ -284,7 +306,6 @@ internal object AppMatcher {
         val leaf = pkgLower.substringAfterLast('.').replace(cleanup, "")
         var best = 0
         for (query in queries) {
-            if (aliases[query] == pkgLower) return 100
             val normalized = query.replace(cleanup, "")
             val score = when {
                 labelLower == query -> 100

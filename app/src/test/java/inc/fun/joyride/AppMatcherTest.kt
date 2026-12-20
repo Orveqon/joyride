@@ -12,10 +12,10 @@ class AppMatcherTest {
         assertTrue(AppMatcher.score(pkg, "계산기", "Calculator app") >= 60)
     }
 
-    @Test fun matchesKakaoTalkAndAliases() {
+    @Test fun matchesNormalizedPackagesAndKoreanLabels() {
         assertTrue(AppMatcher.score("com.kakao.talk", "카카오톡", "KakaoTalk") >= 60)
         assertTrue(AppMatcher.score("com.kakao.talk", "카카오톡", "카카오톡") >= 100)
-        assertTrue(AppMatcher.score("com.nhn.android.nmap", "네이버지도", "Naver Map") >= 60)
+        assertTrue(AppMatcher.score("com.nhn.android.nmap", "네이버지도", "네이버") >= 85)
         assertTrue(AppMatcher.score("com.google.android.youtube", "YouTube", "youtube") >= 100)
     }
 
