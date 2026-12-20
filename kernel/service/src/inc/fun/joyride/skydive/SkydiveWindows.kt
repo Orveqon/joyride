@@ -83,6 +83,21 @@ class SkydiveWindows : AccessibilityService() {
 
     data class Target(val id: Int, val app: String, val keyboard: Int?, val editor: AccessibilityNodeInfo?,
                       val input: Binding? = null)
+
+    /** Root of the focused app window, guarded like target(). Used only for bounded UI-tree text. */
+    internal fun treeRoot(): AccessibilityNodeInfo? {
+        if (instance !== this || getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked ||
+            !getSystemService(PowerManager::class.java)!!.isInteractive) return null
+        val focused = windows.firstOrNull { it.isFocused } ?: return null
+        if (focused.displayId != 0) return null
+        val root = focused.root ?: return null
+        val pkg = root.packageName?.toString() ?: return null
+        if (pkg == packageName || !navigationAllowed(focused.type, pkg, root)) return null
+        val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (field != null && (field.isPassword || SkydiveEditor.sensitive(field.inputType))) return null
+        return root
+    }
+
     fun target(): Target? {
         if (instance !== this || getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked ||
             !getSystemService(PowerManager::class.java)!!.isInteractive) return null

@@ -39,7 +39,7 @@ internal object SkydiveFrames {
 
 internal class SkydiveVideo(context: EglBase.Context,
     val generation: () -> Long, val frame: (Long, Long, Int, Int) -> Unit,
-    val failed: () -> Unit) : VideoEncoderFactory {
+    val failed: () -> Unit, val injectStime: Boolean = false) : VideoEncoderFactory {
     companion object {
         const val MAX_FPS = 30
 
@@ -81,6 +81,13 @@ internal class SkydiveVideo(context: EglBase.Context,
                     try {
                         val elapsed = (System.nanoTime() - start) / 1000
                         val stamp = ntp + elapsed / 1000
+                        val epoch = inputs.remove(image.captureTimeNs / 1_000_000)
+                        if (epoch != null && epoch >= 0) frame(epoch, stamp, image.encodedWidth, image.encodedHeight)
+                        if (!injectStime) {
+                            // Standard WebRTC RTP video for provider-agnostic sessions. No custom SEI.
+                            callback.onEncodedFrame(image, info)
+                            return@initEncode
+                        }
                         val needed = image.buffer.remaining() + SkydiveFrames.HEADROOM
                         val storage = spare.getAndSet(null)?.takeIf { it.capacity() >= needed }
                             ?: ByteBuffer.allocateDirect(needed)
@@ -90,8 +97,6 @@ internal class SkydiveVideo(context: EglBase.Context,
                             .setCaptureTimeNs(image.captureTimeNs).setRotation(image.rotation)
                             .setFrameType(image.frameType).setQp(image.qp).createEncodedImage()
                         try {
-                            val epoch = inputs.remove(image.captureTimeNs / 1_000_000)
-                            if (epoch != null && epoch >= 0) frame(epoch, stamp, image.encodedWidth, image.encodedHeight)
                             callback.onEncodedFrame(timed, info)
                         } finally { timed.release() }
                     } catch (_: Exception) { failed() }

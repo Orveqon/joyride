@@ -39,12 +39,12 @@ private val ink = 0xffe6e6e6.toInt()
 private val muted = 0xffa1a1a6.toInt()
 
 // MainActivity already accounts for the system bars and display cutout.
-private fun View.setPagePadding(top: Int = 0) {
+internal fun View.setPagePadding(top: Int = 0) {
     val side = context.dp(30)
     setPadding(side, top, side, context.dp(24))
 }
 
-private fun Context.label(words: CharSequence, size: Int = 15, color: Int = muted, weight: Int = 500) =
+internal fun Context.label(words: CharSequence, size: Int = 15, color: Int = muted, weight: Int = 500) =
     TextView(this).apply {
         text = words
         textSize = size.toFloat()
@@ -56,13 +56,13 @@ private fun Context.label(words: CharSequence, size: Int = 15, color: Int = mute
         breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
     }
 
-private fun Context.title(words: CharSequence) = label(words, 24, ink).apply {
+internal fun Context.title(words: CharSequence) = label(words, 24, ink).apply {
     letterSpacing = -.008f
     isAccessibilityHeading = true
     minimumHeight = lineHeight
 }
 
-private fun Context.pill(words: String, primary: Boolean = true, tap: () -> Unit) =
+internal fun Context.pill(words: String, primary: Boolean = true, tap: () -> Unit) =
     object : Button(this) {
         override fun setPressed(pressed: Boolean) {
             super.setPressed(pressed)

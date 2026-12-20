@@ -13,6 +13,7 @@ import android.widget.Toast
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.R
 import inc.`fun`.joyride.StartWidget
+import inc.`fun`.joyride.provider.ProviderConfigStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
@@ -34,7 +35,7 @@ class SkydiveForeground : android.app.Service() {
     private lateinit var screen: Rect
     private var controls: SkydiveOverlays? = null
     private var gesture: SkydiveGesture? = null
-    private var peer: SkydivePeer? = null
+    private var sessionManager: SessionManager? = null
     private var target: SkydiveWindows.Target? = null
     private var serial = 0L
     private var w = 0
@@ -54,9 +55,12 @@ class SkydiveForeground : android.app.Service() {
         if (intent?.action == "stop") { end(); stopSelf(); return START_NOT_STICKY }
         if (active != null) return START_NOT_STICKY
         val projection = intent?.getParcelableExtra("projection", Intent::class.java)
-        val task = intent?.getStringExtra("task")
         val access = SkydiveWindows.instance
-        if (access == null || task == null || projection == null) { stopSelf(); return START_NOT_STICKY }
+        val config = ProviderConfigStore(this).load()
+        if (access == null || projection == null || config == null || !config.configured) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         ax = access
         ax.dismissEndAlert()
         val manager = getSystemService(NotificationManager::class.java)!!
@@ -65,8 +69,8 @@ class SkydiveForeground : android.app.Service() {
         val note = Notification.Builder(this, "session").setSmallIcon(R.drawable.notification_cursor)
             .setContentTitle(getString(R.string.session_active)).setContentText("Tap to stop sharing and control")
             .setContentIntent(stop).setOngoing(true).build()
-        val audio = if (task.isEmpty()) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-        startForeground(1, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or audio)
+        startForeground(1, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         current.value = this
         registerReceiver(locked, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
         try {
@@ -76,7 +80,7 @@ class SkydiveForeground : android.app.Service() {
             MainActivity.update(getString(R.string.connecting))
             StartWidget.refresh(this)
             check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
-            peer = SkydivePeer(this, task, projection, captureSize()).also { it.start() }
+            sessionManager = SessionManager(this, projection, captureSize(), config).also { it.start() }
             main.postDelayed(deadline, handshake.toLong())
             main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },
                 transport.getLong("skydiveCallMs"))
@@ -112,7 +116,7 @@ class SkydiveForeground : android.app.Service() {
             screen.set(bounds)
             w = 0
             h = 0
-            peer?.resize(captureSize())
+            sessionManager?.resize(captureSize())
         }
         controls?.targetChanged(next != null)
         target = next
@@ -122,7 +126,7 @@ class SkydiveForeground : android.app.Service() {
     fun interruptInput() {
         generation = if (target == null) -1L else ++serial
         gesture?.cancel()
-        peer?.interrupt()
+        sessionManager?.interrupt()
     }
 
     fun frame(epoch: Long, stamp: Long, width: Int, height: Int): Boolean {
@@ -176,6 +180,12 @@ class SkydiveForeground : android.app.Service() {
         } catch (_: Exception) { done(false) }
     }
 
+    /** Normalized tool access (main thread). */
+    fun currentFrame(): Pair<Int, Int>? = if (w > 0 && h > 0) w to h else null
+    fun announce(text: String): Boolean = controls?.announce(text) == true
+    fun drawInk(params: JSONObject, width: Int, height: Int): Boolean = controls?.draw(params, width, height) == true
+    val accessibility: SkydiveWindows get() = ax
+
     fun end(reason: String? = null, timedOut: Boolean = false, accessDenied: Boolean = false) {
         if (active !== this) return
         current.value = null
@@ -184,7 +194,8 @@ class SkydiveForeground : android.app.Service() {
         main.removeCallbacksAndMessages(null)
         gesture?.cancel()
         unregisterReceiver(locked)
-        peer?.close()
+        sessionManager?.close()
+        sessionManager = null
         val pillShown = try {
             timedOut && reason != null && controls?.showEndPill(reason) == true
         } catch (e: RuntimeException) {
