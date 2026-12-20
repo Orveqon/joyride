@@ -118,6 +118,7 @@ class SkydiveForeground : android.app.Service() {
 
     fun observe() {
         if (active !== this) return
+        textOverlay?.refreshVisibility()
         val bounds = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
         val resized = bounds != screen
         val next = runCatching { ax.target() }.getOrNull()
@@ -218,7 +219,7 @@ class SkydiveForeground : android.app.Service() {
     fun submitText(text: String): Boolean = sessionManager?.sendUserText(text) == true
 
     fun onCommandSheetClosed() {
-        textOverlay?.showPill()
+        textOverlay?.onSheetClosed()
     }
     fun announce(text: String): Boolean = controls?.announce(text) == true
     fun drawInk(params: JSONObject, width: Int, height: Int): Boolean = controls?.draw(params, width, height) == true

@@ -13,6 +13,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.TextView
 import inc.`fun`.joyride.CommandActivity
 import kotlin.math.roundToInt
@@ -24,6 +25,7 @@ internal class TextCommandOverlay(private val ax: SkydiveWindows) : AutoCloseabl
     private val density = ax.resources.displayMetrics.density
     private val touchSlop = ViewConfiguration.get(ax).scaledTouchSlop
     private var closed = false
+    private var sheetOpen = false
     private var dragged = false
     private var downRawX = 0f
     private var downRawY = 0f
@@ -118,26 +120,39 @@ internal class TextCommandOverlay(private val ax: SkydiveWindows) : AutoCloseabl
             if (closed) return@post
             positionDefault()
             runCatching { wm.updateViewLayout(pill, params) }
+            refreshVisibility()
         }
     }
 
-    fun hidePill() {
-        if (!closed) pill.visibility = View.INVISIBLE
+    fun onSheetClosed() {
+        sheetOpen = false
+        refreshVisibility()
     }
 
-    fun showPill() {
-        if (!closed) pill.visibility = View.VISIBLE
+    /** Hide the pill while the command sheet or any app's soft keyboard is open. */
+    fun refreshVisibility() {
+        if (closed) return
+        val imeOpen = runCatching {
+            ax.windows?.any {
+                it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && (it.isActive || it.isFocused)
+            } == true
+        }.getOrDefault(false)
+        pill.visibility = if (sheetOpen || imeOpen) View.INVISIBLE else View.VISIBLE
     }
 
     private fun openCommandSheet() {
         if (closed) return
-        hidePill()
+        sheetOpen = true
+        refreshVisibility()
         runCatching {
             ax.startActivity(Intent(ax, CommandActivity::class.java).addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION or
                     Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
             ))
-        }.onFailure { showPill() }
+        }.onFailure {
+            sheetOpen = false
+            refreshVisibility()
+        }
     }
 
     override fun close() {

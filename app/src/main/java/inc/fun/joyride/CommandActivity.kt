@@ -30,6 +30,7 @@ class CommandActivity : Activity() {
     private lateinit var input: EditText
     private lateinit var send: Button
     private lateinit var error: TextView
+    private var submitted = false
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -171,6 +172,7 @@ class CommandActivity : Activity() {
     }
 
     private fun submit() {
+        if (submitted) return
         val text = input.text.toString().trim()
         if (text.isEmpty()) {
             error.text = "명령을 입력해 주세요."
@@ -183,6 +185,8 @@ class CommandActivity : Activity() {
             error.visibility = View.VISIBLE
             return
         }
+        submitted = true
+        input.isEnabled = false
         val imm = getSystemService(InputMethodManager::class.java)
         imm?.hideSoftInputFromWindow(input.windowToken, 0)
         finish()
