@@ -3,6 +3,7 @@ package inc.`fun`.joyride.skydive
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.util.Log
 import inc.`fun`.joyride.provider.Tools
 import org.json.JSONArray
 import org.json.JSONObject
@@ -93,7 +94,16 @@ internal class ActionExecutor(
     }
 
     private fun pressKey(args: JSONObject, done: (Boolean, JSONObject) -> Unit) {
-        val key = args.optString("key").trim().lowercase()
+        val rawKey = args.optString("key").trim().lowercase()
+        Log.i("Joyride", "press_key $rawKey")
+        val key = when (rawKey) {
+            "esc", "escape", "browser_back", "browserback" -> "back"
+            "overview", "recent_apps", "app_switcher", "recentapps" -> "recents"
+            "apps", "app_drawer", "appdrawer", "spotlight" -> "all_apps"
+            "return", "done", "go" -> "enter"
+            "del", "delete" -> "backspace"
+            else -> rawKey
+        }
         when (key) {
             "back", "home", "recents" -> {
                 val action = when (key) {
@@ -133,28 +143,44 @@ internal class ActionExecutor(
         val appName = args.optString("app_name").trim()
         if (packageName.isEmpty() && appName.isEmpty()) return fail("missing_app", done)
         val pm = packageManager()
-        var resolved = packageName.takeIf { it.isNotEmpty() }
-        if (resolved != null && pm.getLaunchIntentForPackage(resolved) == null) resolved = null
-        if (resolved == null && appName.isNotEmpty()) {
-            val matches = mutableListOf<Pair<String, String>>()
-            val seen = mutableSetOf<String>()
-            val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            for (info in pm.queryIntentActivities(query, 0)) {
-                val pkg = info.activityInfo?.packageName ?: continue
-                if (!seen.add(pkg)) continue
-                val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(pkg)
-                matches.add(pkg to label)
-            }
-            val exact = matches.firstOrNull { it.second.equals(appName, ignoreCase = true) }
-            val partial = exact ?: matches.firstOrNull { it.second.contains(appName, ignoreCase = true) }
-            resolved = partial?.first
+        var resolved: String? = null
+        if (packageName.isNotEmpty() && pm.getLaunchIntentForPackage(packageName) != null) {
+            resolved = packageName
         }
-        val pkg = resolved ?: return fail("app_not_found", done)
-        val launch = pm.getLaunchIntentForPackage(pkg) ?: return fail("app_not_found", done)
+        if (resolved == null) {
+            // If the model guessed a wrong package (e.g. com.android.calculator2 on Samsung), search by its name.
+            val query = appName.ifEmpty {
+                packageName.substringAfterLast('.').replace(Regex("[0-9_]+"), "")
+            }
+            if (query.isNotEmpty()) {
+                val launchQuery = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                var bestScore = 0
+                for (info in pm.queryIntentActivities(launchQuery, 0)) {
+                    val pkg = info.activityInfo?.packageName ?: continue
+                    val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(pkg)
+                    val score = AppMatcher.score(pkg, label, query)
+                    if (score > bestScore) {
+                        bestScore = score
+                        resolved = pkg
+                    }
+                }
+            }
+        }
+        val pkg = resolved
+        if (pkg == null) {
+            Log.i("Joyride", "open_app miss name=${appName.take(40)} pkg=${packageName.take(60)}")
+            return fail("app_not_found", done)
+        }
+        val launch = pm.getLaunchIntentForPackage(pkg)
+        if (launch == null) {
+            Log.i("Joyride", "open_app no launch intent $pkg")
+            return fail("app_not_found", done)
+        }
         val ok = runCatching {
             ax.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             true
         }.getOrDefault(false)
+        Log.i("Joyride", "open_app $pkg ok=$ok")
         if (ok) succeed(JSONObject().put("ok", true).put("package_name", pkg), done)
         else fail("launch_failed", done)
     }
@@ -201,5 +227,34 @@ internal class ActionExecutor(
         val maxNodes = args.optInt("max_nodes", 60).coerceIn(1, 120)
         val tree = UiTreeExtractor.dump(ax, maxNodes) ?: return fail("no_ui_tree", done)
         succeed(JSONObject().put("tree", tree), done)
+    }
+}
+
+
+/** Matches a spoken app name to a launcher label or package name (English/Korean, wrong package guesses). */
+internal object AppMatcher {
+    private val cleanup = Regex("[^a-z0-9가-힣]")
+
+    fun score(packageName: String, label: String, rawQuery: String): Int {
+        val queries = buildList {
+            add(rawQuery.trim().lowercase())
+            add(rawQuery.trim().lowercase().replace(Regex("\\s*(앱|app|application)$"), "").trim())
+        }.filter { it.isNotEmpty() }.distinct()
+        val labelLower = label.lowercase()
+        val pkgLower = packageName.lowercase()
+        val leaf = pkgLower.substringAfterLast('.').replace(cleanup, "")
+        var best = 0
+        for (query in queries) {
+            val normalized = query.replace(cleanup, "")
+            val score = when {
+                labelLower == query -> 100
+                labelLower.contains(query) -> 85
+                normalized.isNotEmpty() && leaf == normalized -> 75
+                normalized.isNotEmpty() && (leaf.contains(normalized) || pkgLower.contains(normalized)) -> 60
+                else -> 0
+            }
+            if (score > best) best = score
+        }
+        return best
     }
 }
