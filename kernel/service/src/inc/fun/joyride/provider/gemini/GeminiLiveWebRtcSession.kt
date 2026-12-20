@@ -58,10 +58,12 @@ internal class GeminiLiveWebRtcSession(
     private val owner: SkydiveForeground,
     private val permission: Intent,
     private var size: Pair<Int, Int>,
+    initialConfig: ProviderConfig,
 ) : RealtimeSession {
+    private val vision = initialConfig.vision
     override val caps = ProviderCaps(
         transport = TransportKind.WEBRTC,
-        vision = VisionInput.RTP_VIDEO,
+        vision = if (vision) VisionInput.RTP_VIDEO else VisionInput.NONE,
         audioIn = true,
         audioOut = true,
         tools = true,
@@ -178,19 +180,22 @@ internal class GeminiLiveWebRtcSession(
         initialize(owner)
         val eglBase = EglBase.create().also { egl = it }
         val context = eglBase.eglBaseContext
-        val encoder = SkydiveVideo(context, { owner.generation }, { epoch, stamp, w, h ->
-            if (live && !closed) main.post {
-                if (!closed && live) owner.frame(epoch, stamp, w, h)
+        val encoder = if (vision) {
+            SkydiveVideo(context, { owner.generation }, { epoch, stamp, w, h ->
+                if (live && !closed) main.post {
+                    if (!closed && live) owner.frame(epoch, stamp, w, h)
+                }
+            }, { fail(ErrorCode.PROTOCOL, "Video encoding failed") }, injectStime = false).also {
+                check(it.supportedCodecs.isNotEmpty()) { "No H.264 encoder" }
             }
-        }, { fail(ErrorCode.PROTOCOL, "Video encoding failed") }, injectStime = false)
-        check(encoder.supportedCodecs.isNotEmpty()) { "No H.264 encoder" }
+        } else null
         val module = JavaAudioDeviceModule.builder(owner.applicationContext).createAudioDeviceModule()
         audioDevice = module
-        val f = PeerConnectionFactory.builder()
-            .setVideoEncoderFactory(encoder)
+        val builder = PeerConnectionFactory.builder()
             .setVideoDecoderFactory(HardwareVideoDecoderFactory(context))
             .setAudioDeviceModule(module)
-            .createPeerConnectionFactory()
+        if (encoder != null) builder.setVideoEncoderFactory(encoder)
+        val f = builder.createPeerConnectionFactory()
         factory = f
         val peer = checkNotNull(f.createPeerConnection(RTCConfiguration(emptyList()).apply {
             sdpSemantics = SdpSemantics.UNIFIED_PLAN
@@ -203,11 +208,13 @@ internal class GeminiLiveWebRtcSession(
         mic = f.createAudioTrack("mic", audioSource).apply { setEnabled(false) }
         peer.addTransceiver(mic, RtpTransceiver.RtpTransceiverInit(SEND_RECV))
 
-        val videoSource = f.createVideoSource(true).also { video = it }
-        videoSource.adaptOutputFormat(size.first, size.second, CAPTURE_FPS)
-        val videoTrack = f.createVideoTrack("screen", videoSource).also { track = it }
-        val sender = peer.addTransceiver(videoTrack, RtpTransceiver.RtpTransceiverInit(SEND_ONLY)).sender
-        SkydiveVideo.configure(sender)
+        if (vision) {
+            val videoSource = f.createVideoSource(true).also { video = it }
+            videoSource.adaptOutputFormat(size.first, size.second, CAPTURE_FPS)
+            val videoTrack = f.createVideoTrack("screen", videoSource).also { track = it }
+            val sender = peer.addTransceiver(videoTrack, RtpTransceiver.RtpTransceiverInit(SEND_ONLY)).sender
+            SkydiveVideo.configure(sender)
+        }
 
         // Standard (DCEP) DataChannel named "events": the Live Interactions API multiplexes all JSON here.
         val dc = peer.createDataChannel("events", DataChannel.Init()).also { channel = it }
@@ -217,7 +224,7 @@ internal class GeminiLiveWebRtcSession(
         GeminiSdpDescription().also { peer.setLocalDescription(it, offer) }.await()
         withTimeout(5_000) { events.gathered.await() }
         val sdp = peer.localDescription.description
-        check(sdp.contains("m=video")) { "Video m-line missing" }
+        if (vision) check(sdp.contains("m=video")) { "Video m-line missing" }
         check(sdp.contains("application")) { "DataChannel m-line missing" }
         return sdp
     }
@@ -236,27 +243,29 @@ internal class GeminiLiveWebRtcSession(
 
     private fun activateCapture() {
         if (closed) return
-        val eglContext = egl?.eglBaseContext ?: error("No EGL context")
-        val capturer = ScreenCapturerAndroid(permission, object : android.media.projection.MediaProjection.Callback() {
-            override fun onStop() {
-                if (!closed) emit(NormalizedEvent.Closed("Screen sharing stopped"))
-            }
-            override fun onCapturedContentResize(width: Int, height: Int) {
-                main.post { if (!closed) owner.observe() }
-            }
-        })
-        val helper = SurfaceTextureHelper.create("Joyride-screen", eglContext)
-        texture = helper
-        val sink = video!!.capturerObserver
-        capturer.initialize(helper, owner, object : CapturerObserver by sink {
-            override fun onFrameCaptured(frame: VideoFrame) {
-                // Never forward frames while the focused window is disallowed, locked or a password field.
-                if (live && !closed && owner.generation >= 0) sink.onFrameCaptured(frame)
-            }
-        })
-        capture = capturer
+        if (vision) {
+            val eglContext = egl?.eglBaseContext ?: error("No EGL context")
+            val capturer = ScreenCapturerAndroid(permission, object : android.media.projection.MediaProjection.Callback() {
+                override fun onStop() {
+                    if (!closed) emit(NormalizedEvent.Closed("Screen sharing stopped"))
+                }
+                override fun onCapturedContentResize(width: Int, height: Int) {
+                    main.post { if (!closed) owner.observe() }
+                }
+            })
+            val helper = SurfaceTextureHelper.create("Joyride-screen", eglContext)
+            texture = helper
+            val sink = video!!.capturerObserver
+            capturer.initialize(helper, owner, object : CapturerObserver by sink {
+                override fun onFrameCaptured(frame: VideoFrame) {
+                    // Never forward frames while the focused window is disallowed, locked or a password field.
+                    if (live && !closed && owner.generation >= 0) sink.onFrameCaptured(frame)
+                }
+            })
+            capture = capturer
+            capturer.startCapture(size.first, size.second, CAPTURE_FPS)
+        }
         live = true
-        capturer.startCapture(size.first, size.second, CAPTURE_FPS)
         if (voiceReply) {
             runCatching {
                 val manager = owner.getSystemService(AudioManager::class.java)
@@ -366,6 +375,7 @@ internal class GeminiLiveWebRtcSession(
     }
 
     override fun resize(next: Pair<Int, Int>) {
+        if (!vision) return
         scope.launch {
             if (closed || next == size) return@launch
             size = next

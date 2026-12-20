@@ -29,9 +29,11 @@ class ProviderTest {
             language = "ko-KR",
             thinkingLevel = "medium",
             voiceReply = false,
+            vision = false,
         )
         val restored = ProviderConfig.fromJson(original.toJson())
         assertEquals(original, restored)
+        assertFalse(restored.vision)
         assertTrue(restored.configured)
         assertFalse(original.toString().contains("test-key"))
     }

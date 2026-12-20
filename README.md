@@ -27,19 +27,38 @@ During a session, Joyride shares your screen and microphone audio with the selec
 the focused app through Android Accessibility. Return to Joyride and tap **Stop** to end sharing. Sessions end
 automatically after 10 minutes.
 
-## Architecture (Phase 1)
+## Architecture
 
 - `kernel/service/src/inc/fun/joyride/provider/` — provider-neutral types, capability model, 9 mobile tools and
   `ProviderConfigStore` (AndroidKeyStore AES-GCM).
 - `provider/gemini/GeminiInteractionsAuth.kt` — `POST /v1beta/interactions`, `auth_tokens`, and `:webrtc` SDP exchange.
-- `provider/gemini/GeminiLiveWebRtcSession.kt` — WebRTC session: 1 FPS screen video track, microphone track, remote
-  audio playback, `"events"` DataChannel, Gemini event normalization.
-- `skydive/SessionManager.kt` + `ActionExecutor.kt` — serialized tool calls (`tap`, `swipe`, `type_text`, `press_key`,
-  `open_app`, `draw_ink`, `clear_ink`, `announce`, `get_ui_tree`) on top of Joyride's existing accessibility/overlay code.
+- `provider/gemini/GeminiLiveWebRtcSession.kt` — Gemini Live Interactions WebRTC (`gemini-live-1`,
+  `gemini-live-duplex-1`): 1 FPS screen video track, microphone track, remote audio playback, `"events"` DataChannel.
+- `provider/gemini/GeminiBidiWsSession.kt` — `gemini-4-live` over `BidiGenerateContent` WebSocket (16 kHz PCM in,
+  24 kHz PCM out, 1 FPS JPEG up to 1280 px, `toolResponse`).
+- `provider/openai/OpenAIRealtimeWsSession.kt` — Qwen3.8-Omni-Flash-Realtime (DashScope intl, nested function tools,
+  `input_image_buffer.append`) and OpenRouter Realtime alpha (flat OpenAI Realtime tools).
+- `provider/transport/PcmAudioIo.kt`, `JpegFrameCapturer.kt` — WebSocket-provider audio and 1 FPS JPEG screen capture.
+- `skydive/SessionManager.kt` + `ActionExecutor.kt` — provider selection, serialized tool calls (`tap`, `swipe`,
+  `type_text`, `press_key`, `open_app`, `draw_ink`, `clear_ink`, `announce`, `get_ui_tree`) and UI-tree context injection
+  when vision is turned off.
 - `skydive/SkydiveForeground.kt` — foreground service, 10-minute timer, overlays, gesture/editor dispatch,
   generation (`input_window`) freshness checks and provider session lifecycle.
 - Removed: ChatGPT OAuth (`ChatLogin`, `ChatCredentials`, `SignInService`), QuickJS (`SkydiveCalls` and
   `kernel/runtime/skydive/*.mjs`), OpenAI signaling (`SkydiveSignaling`, `SkydivePeer`).
+
+## Providers
+
+| Provider | Model examples | Transport | Status |
+| --- | --- | --- | --- |
+| Gemini | `gemini-live-1`, `gemini-live-duplex-1` | Live Interactions WebRTC (`:webrtc` + `events` DataChannel) | Implemented |
+| Gemini | `gemini-4-live` | `BidiGenerateContent` WebSocket | Implemented |
+| Qwen (Alibaba Model Studio intl) | `qwen3.8-omni-flash-realtime` | Realtime WebSocket | Implemented |
+| OpenRouter | model slug | Realtime alpha WebSocket | Implemented |
+| Local Sico-GUI / HTTP turn-based | — | `HTTP_TURN` | Not implemented yet |
+
+Turning **화면 비전 전송** off skips image uploads and sends the accessibility UI tree as text context instead, which
+also makes audio/tool-only models usable.
 
 ## Develop
 

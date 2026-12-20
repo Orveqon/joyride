@@ -26,6 +26,7 @@ data class ProviderConfig(
     val language: String = "ko-KR",
     val thinkingLevel: String = "low",
     val voiceReply: Boolean = true,
+    val vision: Boolean = true,
 ) {
     val configured get() = provider.isNotBlank() && model.isNotBlank() && apiKey.isNotBlank()
 
@@ -37,16 +38,22 @@ data class ProviderConfig(
         .put("language", language)
         .put("thinking_level", thinkingLevel)
         .put("voice_reply", voiceReply)
+        .put("vision", vision)
 
     /** Key is never written to logs or toString. */
     override fun toString(): String =
         "ProviderConfig(provider=$provider, model=$model, voice=$voice, language=$language, " +
-            "thinkingLevel=$thinkingLevel, voiceReply=$voiceReply, apiKey=${if (apiKey.isBlank()) "missing" else "set"})"
+            "thinkingLevel=$thinkingLevel, voiceReply=$voiceReply, vision=$vision, " +
+            "apiKey=${if (apiKey.isBlank()) "missing" else "set"})"
 
     companion object {
         const val DEFAULT_MODEL = "gemini-live-1"
         const val DUPLEX_MODEL = "gemini-live-duplex-1"
-        val MODELS = listOf(DEFAULT_MODEL, DUPLEX_MODEL)
+        const val GEMINI_WS_MODEL = "gemini-4-live"
+        const val QWEN_OMNI_MODEL = "qwen3.8-omni-flash-realtime"
+        val GEMINI_MODELS = listOf(DEFAULT_MODEL, DUPLEX_MODEL, GEMINI_WS_MODEL)
+        val MODELS = GEMINI_MODELS
+        val PROVIDERS = listOf("gemini", "qwen", "openrouter")
 
         fun fromJson(json: JSONObject): ProviderConfig = ProviderConfig(
             provider = json.optString("provider", "gemini").ifBlank { "gemini" },
@@ -56,6 +63,7 @@ data class ProviderConfig(
             language = json.optString("language", "ko-KR").ifBlank { "ko-KR" },
             thinkingLevel = json.optString("thinking_level", "low").ifBlank { "low" },
             voiceReply = json.optBoolean("voice_reply", true),
+            vision = json.optBoolean("vision", true),
         )
     }
 }

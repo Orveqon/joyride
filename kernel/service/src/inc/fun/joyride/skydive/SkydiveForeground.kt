@@ -69,8 +69,9 @@ class SkydiveForeground : android.app.Service() {
         val note = Notification.Builder(this, "session").setSmallIcon(R.drawable.notification_cursor)
             .setContentTitle(getString(R.string.session_active)).setContentText("Tap to stop sharing and control")
             .setContentIntent(stop).setOngoing(true).build()
-        startForeground(1, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        startForeground(1, note,
+            (if (config.vision) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0) or
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         current.value = this
         registerReceiver(locked, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
         try {
@@ -121,6 +122,7 @@ class SkydiveForeground : android.app.Service() {
         controls?.targetChanged(next != null)
         target = next
         interruptInput()
+        sessionManager?.onWindowChanged()
     }
 
     fun interruptInput() {
@@ -182,6 +184,14 @@ class SkydiveForeground : android.app.Service() {
 
     /** Normalized tool access (main thread). */
     fun currentFrame(): Pair<Int, Int>? = if (w > 0 && h > 0) w to h else null
+
+    /** Vision-less providers use the screen itself as the coordinate picture. */
+    fun useScreenCoordinates() {
+        if (w == 0 && h == 0 && ::screen.isInitialized && screen.width() > 0 && screen.height() > 0) {
+            w = screen.width()
+            h = screen.height()
+        }
+    }
     fun announce(text: String): Boolean = controls?.announce(text) == true
     fun drawInk(params: JSONObject, width: Int, height: Int): Boolean = controls?.draw(params, width, height) == true
     val accessibility: SkydiveWindows get() = ax
