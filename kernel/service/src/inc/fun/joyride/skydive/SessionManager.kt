@@ -96,7 +96,7 @@ internal class SessionManager(
         Log.i("Joyride", "Tool start ${call.name}")
         executor.execute(call.name, call.args) { ok, result ->
             if (closed) return@execute
-            Log.i("Joyride", "Tool ${call.name} ok=$ok in ${android.os.SystemClock.elapsedRealtime() - startedAt}ms")
+            Log.i("Joyride", "Tool ${call.name} ok=$ok${if (!ok) " error=${result.optString("error")}" else ""} in ${android.os.SystemClock.elapsedRealtime() - startedAt}ms")
             val finish: () -> Unit = {
                 if (!closed) {
                     val outbound = if (!vision) {

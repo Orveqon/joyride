@@ -170,8 +170,15 @@ class SkydiveForeground : android.app.Service() {
             return done(true)
         }
         observe()
-        val window = target ?: return done(false)
-        if (p.optLong("input_window", -1) != generation || w == 0) return done(false)
+        val window = target
+        if (window == null) {
+            Log.i("Joyride", "dispatch $method: no target")
+            return done(false)
+        }
+        if (p.optLong("input_window", -1) != generation || w == 0) {
+            Log.i("Joyride", "dispatch $method: stale gen=${p.optLong("input_window", -1)} now=$generation w=$w")
+            return done(false)
+        }
         // Shortcuts and typing can start an action without moving the pointer.
         if (method == "press_key" || method == "type_text") controls?.dismissGreeting()
         try {

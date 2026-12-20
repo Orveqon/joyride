@@ -1,6 +1,11 @@
 package inc.`fun`.joyride.skydive
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.os.Handler
+import android.os.Looper
+import android.view.WindowManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.util.Log
@@ -52,6 +57,7 @@ internal class ActionExecutor(
         val frame = owner.currentFrame() ?: return fail("no_frame", done)
         val generation = owner.generation
         if (generation < 0) return fail("stale_window", done)
+        Log.i("Joyride", "tap x=${x.roundToInt()} y=${y.roundToInt()} long=${args.optBoolean("long_press", false)}")
         val params = JSONObject()
             .put("x", (x * frame.first / 1000.0).roundToInt())
             .put("y", (y * frame.second / 1000.0).roundToInt())
@@ -80,6 +86,7 @@ internal class ActionExecutor(
     private fun typeText(args: JSONObject, done: (Boolean, JSONObject) -> Unit) {
         val text = args.optString("text")
         if (text.isEmpty() || text.length > 8192) return fail("invalid_text", done)
+        Log.i("Joyride", "type_text len=${text.length} clear=${args.optBoolean("clear_first", false)}")
         val generation = owner.generation
         if (generation < 0) return fail("stale_window", done)
         fun type() {
@@ -114,18 +121,7 @@ internal class ActionExecutor(
                 val ok = runCatching { ax.performGlobalAction(action) }.getOrDefault(false)
                 if (ok) succeed(done = done) else fail("global_action_failed", done)
             }
-            "all_apps" -> {
-                val ok = runCatching {
-                    val home = packageManager().resolveActivity(
-                        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0
-                    )
-                    val pkg = home?.activityInfo?.packageName ?: return@runCatching false
-                    ax.startActivity(Intent(Intent.ACTION_ALL_APPS).setPackage(pkg)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    true
-                }.getOrDefault(false)
-                if (ok) succeed(done = done) else fail("all_apps_failed", done)
-            }
+            "all_apps" -> openAllApps(done)
             "enter", "backspace" -> {
                 val generation = owner.generation
                 if (generation < 0) return fail("stale_window", done)
@@ -134,6 +130,35 @@ internal class ActionExecutor(
             }
             else -> fail("unsupported_key", done)
         }
+    }
+
+    private fun openAllApps(done: (Boolean, JSONObject) -> Unit) {
+        runCatching { ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) }
+        val bounds = ax.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds
+            ?: return fail("all_apps_failed", done)
+        val path = Path().apply {
+            moveTo(bounds.width() * 0.5f, bounds.height() * 0.82f)
+            lineTo(bounds.width() * 0.5f, bounds.height() * 0.22f)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 280)).build()
+        val main = Handler(Looper.getMainLooper())
+        main.postDelayed({
+            var replied = false
+            fun reply(ok: Boolean) {
+                if (replied) return
+                replied = true
+                if (ok) succeed(done = done) else fail("all_apps_failed", done)
+            }
+            val callback = object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(description: GestureDescription) = reply(true)
+                override fun onCancelled(description: GestureDescription) = reply(false)
+            }
+            val accepted = runCatching {
+                ax.dispatchGesture(gesture, callback, main)
+            }.getOrDefault(false)
+            if (!accepted) reply(false)
+        }, 320)
     }
 
     private fun packageManager() = ax.packageManager

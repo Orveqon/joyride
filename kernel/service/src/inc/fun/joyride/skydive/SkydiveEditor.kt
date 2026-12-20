@@ -29,30 +29,46 @@ internal object SkydiveEditor {
         }
     }
 
+    private fun reject(reason: String): Boolean {
+        android.util.Log.i("Joyride", "editor reject: $reason")
+        return false
+    }
+
     fun apply(ax: SkydiveWindows, target: SkydiveWindows.Target, params: JSONObject, text: String?): Boolean {
-        if (text != null && (text.isEmpty() || text.length > 8192)) return false
+        if (text != null && (text.isEmpty() || text.length > 8192)) return reject("invalid_text")
         // dispatch() just rechecked the window and binding against the picture.
         // A keyboard-only editor can accept text and explicit field navigation.
         // There is no node to verify a selection or infer the destination of a tap.
         if (target.input != null) {
-            if (params.optBoolean("require_selection")) return false
-            val ime = ax.inputMethod ?: return false
-            val connection = ime.currentInputConnection ?: return false
+            if (params.optBoolean("require_selection")) return reject("ime_require_selection")
+            val ime = ax.inputMethod ?: return reject("ime_null")
+            val connection = ime.currentInputConnection ?: return reject("ime_connection_null")
             if (text != null) connection.commitText(text, 1, null)
             else {
-                val info = ime.currentInputEditorInfo ?: return false
-                val action = navigation(params.getString("key"), info.imeOptions) ?: return false
+                val info = ime.currentInputEditorInfo ?: return reject("ime_info_null")
+                val action = navigation(params.getString("key"), info.imeOptions) ?: return reject("ime_nav_unsupported key=${params.optString("key")}")
                 connection.performEditorAction(action)
             }
             return true
         }
-        val node = ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        val node = ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return reject("no_focus_input")
         if (!node.refresh() || node.windowId != target.id || !node.isEnabled || !node.isFocused ||
-            !node.isEditable || node.isPassword || sensitive(node.inputType)) return false
+            !node.isEditable || node.isPassword || sensitive(node.inputType)) {
+            return reject("node_invalid refresh=${node.windowId == target.id} win=${node.windowId}/${target.id} enabled=${node.isEnabled} focused=${node.isFocused} editable=${node.isEditable} pwd=${node.isPassword} sensitive=${sensitive(node.inputType)} cls=${node.className}")
+        }
         val ime = ax.inputMethod
         val info = ime?.currentInputEditorInfo
-        if (info != null && (info.packageName != node.packageName?.toString() || sensitive(info.inputType))) return false
-        val connection = if (info != null && ime.currentInputStarted) ime.currentInputConnection else null
+        if (info != null && sensitive(info.inputType)) {
+            return reject("ime_mismatch infoPkg=${info.packageName} nodePkg=${node.packageName} infoType=${info.inputType}")
+        }
+        if (info != null && !info.packageName.isNullOrBlank() &&
+            info.packageName != node.packageName?.toString()) {
+            return reject("ime_mismatch infoPkg=${info.packageName} nodePkg=${node.packageName} infoType=${info.inputType}")
+        }
+        val packageMatches = info == null || info.packageName.isNullOrBlank() ||
+            info.packageName == node.packageName?.toString()
+        val connection = if (ime != null && packageMatches && !sensitive(info?.inputType ?: 0) &&
+            ime.currentInputStarted) ime.currentInputConnection else null
         val existing = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
         val start = minOf(node.textSelectionStart, node.textSelectionEnd)
         val end = maxOf(node.textSelectionStart, node.textSelectionEnd)
@@ -66,6 +82,7 @@ internal object SkydiveEditor {
                 connection.commitText(text, 1, null)
                 return true
             }
+            android.util.Log.i("Joyride", "editor no ime connection; trying ACTION_SET_TEXT")
             // Editors without an IME can still implement ACTION_SET_TEXT. Never
             // replace unknown or truncated content when selection isn't available.
             if (start < 0 || end > existing.length || (node.text == null && end != 0)) return false
